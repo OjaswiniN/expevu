@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { Palette } from '@/constants/theme';
+import { DatePicker, toDateKey } from '@/components/date-picker';
 import {
   loadAccounts,
   loadSalaryPlans,
@@ -22,20 +23,11 @@ import {
 import {
   getMonthKey,
   getNextMonthKey,
+  getSalaryDayOfMonth,
   getSalaryDueDateForMonth,
+  getSalaryPlanSchedule,
   processDueSalaryPlans,
 } from '@/lib/salary-schedule';
-
-function isValidDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(year, month - 1, day);
-  return (
-    date.getFullYear() === year &&
-    date.getMonth() === month - 1 &&
-    date.getDate() === day
-  );
-}
 
 function formatDueDate(value: string) {
   const [year, month, day] = value.split('-').map(Number);
@@ -44,6 +36,31 @@ function formatDueDate(value: string) {
     month: 'long',
     year: 'numeric',
   });
+}
+
+function getDayLabel(day: number) {
+  const suffix =
+    day % 100 >= 11 && day % 100 <= 13
+      ? 'th'
+      : day % 10 === 1
+        ? 'st'
+        : day % 10 === 2
+          ? 'nd'
+          : day % 10 === 3
+            ? 'rd'
+            : 'th';
+  return `${day}${suffix}`;
+}
+
+function getCalendarDateForPayday(dayOfMonth: number) {
+  const now = new Date();
+  for (let offset = 0; offset < 12; offset += 1) {
+    const candidateMonth = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    const monthKey = getMonthKey(candidateMonth);
+    const date = getSalaryDueDateForMonth(monthKey, dayOfMonth);
+    if (Number(date.slice(-2)) === dayOfMonth) return date;
+  }
+  return toDateKey(now);
 }
 
 function formatAmount(amount: number) {
@@ -64,8 +81,7 @@ export default function SalarySettingsScreen() {
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
   const [enabled, setEnabled] = useState(true);
-  const [holidays, setHolidays] = useState<string[]>([]);
-  const [holidayInput, setHolidayInput] = useState('');
+  const [payDate, setPayDate] = useState(toDateKey(new Date()));
 
   useFocusEffect(
     useCallback(() => {
@@ -99,8 +115,7 @@ export default function SalarySettingsScreen() {
     setAmount('');
     setAccountId('');
     setEnabled(true);
-    setHolidays([]);
-    setHolidayInput('');
+    setPayDate(toDateKey(new Date()));
     setError('');
   };
 
@@ -115,25 +130,10 @@ export default function SalarySettingsScreen() {
     setAmount(String(plan.amount));
     setAccountId(plan.accountId);
     setEnabled(plan.enabled);
-    setHolidays([...plan.holidays].sort());
-    setHolidayInput('');
+    const payDay = getSalaryDayOfMonth(plan, getMonthKey(new Date()));
+    setPayDate(getCalendarDateForPayday(payDay));
     setError('');
     setFormVisible(true);
-  };
-
-  const addHoliday = () => {
-    const date = holidayInput.trim();
-    if (!isValidDate(date)) {
-      setError('Enter a valid holiday date in YYYY-MM-DD format.');
-      return;
-    }
-    if (holidays.includes(date)) {
-      setError('That holiday date is already listed.');
-      return;
-    }
-    setHolidays([...holidays, date].sort());
-    setHolidayInput('');
-    setError('');
   };
 
   const savePlan = async () => {
@@ -159,11 +159,17 @@ export default function SalarySettingsScreen() {
     const existing = plans.find((plan) => plan.id === editingId);
     const today = new Date();
     const currentMonth = getMonthKey(today);
-    const currentDueDate = getSalaryDueDateForMonth(currentMonth, holidays);
-    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const dayOfMonth = Number(payDate.slice(-2));
+    const currentDueDate = getSalaryDueDateForMonth(currentMonth, dayOfMonth);
+    const todayKey = toDateKey(today);
+    const existingSchedule = existing
+      ? getSalaryPlanSchedule(existing, currentMonth)
+      : undefined;
     const startMonth =
-      existing && existing.enabled === enabled
-        ? existing.startMonth
+      existing &&
+      existing.enabled === enabled &&
+      existingSchedule?.dayOfMonth === dayOfMonth
+        ? existingSchedule.startMonth
         : currentDueDate < todayKey
           ? getNextMonthKey(currentMonth)
           : currentMonth;
@@ -172,7 +178,7 @@ export default function SalarySettingsScreen() {
       name: trimmedName,
       amount: parsedAmount,
       accountId: selectedAccount.id,
-      holidays,
+      dayOfMonth,
       startMonth,
       enabled,
     };
@@ -201,10 +207,14 @@ export default function SalarySettingsScreen() {
   const togglePlan = async (plan: StoredSalaryPlan) => {
     const now = new Date();
     const currentMonth = getMonthKey(now);
-    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const currentDueDate = getSalaryDueDateForMonth(currentMonth, plan.holidays);
+    const todayKey = toDateKey(now);
+    const currentSchedule = getSalaryPlanSchedule(plan, currentMonth);
+    const payDay = currentSchedule.dayOfMonth;
+    const currentDueDate = getSalaryDueDateForMonth(currentMonth, payDay);
     const updatedPlan = {
       ...plan,
+      dayOfMonth: payDay,
+      startMonth: currentSchedule.startMonth,
       enabled: !plan.enabled,
       ...(!plan.enabled
         ? {
@@ -265,16 +275,16 @@ export default function SalarySettingsScreen() {
           </Animated.View>
 
           <Text style={styles.intro}>
-            Set each salary source once. The app adds it to the selected bank on the
-            second-to-last working day before the salary month starts, accounting for
-            weekends and the company holidays you enter.
+            Set each salary source's own monthly payday. Choose the calendar date your
+            company usually pays; different employers can use different dates.
           </Text>
 
           <View style={styles.noticeCard}>
             <Text style={styles.noticeTitle}>Saved on this device</Text>
             <Text style={styles.noticeText}>
               Salary entries are added when the app is open or next opened after payday.
-              Public holidays must be maintained for each salary source.
+              This records income locally; it does not read bank activity or public
+              holiday calendars.
             </Text>
           </View>
 
@@ -296,17 +306,15 @@ export default function SalarySettingsScreen() {
             <View style={styles.planList}>
               {plans.map((plan) => {
                 const currentMonth = getMonthKey(new Date());
-                const currentDueDate = getSalaryDueDateForMonth(
-                  currentMonth,
-                  plan.holidays
-                );
+                const payDay = getSalaryDayOfMonth(plan, currentMonth);
+                const currentDueDate = getSalaryDueDateForMonth(currentMonth, payDay);
                 const now = new Date();
-                const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                const todayKey = toDateKey(now);
                 const nextDueDate =
                   currentDueDate < todayKey
                     ? getSalaryDueDateForMonth(
                         getNextMonthKey(currentMonth),
-                        plan.holidays
+                        payDay
                       )
                     : currentDueDate;
                 const bank = bankAccounts.find(
@@ -350,8 +358,7 @@ export default function SalarySettingsScreen() {
                         : 'Automatic salary entry is paused'}
                     </Text>
                     <Text style={styles.planDetail}>
-                      {plan.holidays.length} company holiday
-                      {plan.holidays.length === 1 ? '' : 's'} saved
+                      Repeats monthly on the {getDayLabel(payDay)}
                     </Text>
                     <View style={styles.planActions}>
                       <Pressable onPress={() => editPlan(plan)} style={styles.textButton}>
@@ -374,8 +381,8 @@ export default function SalarySettingsScreen() {
             <View style={styles.emptyCard}>
               <Text style={styles.emptyTitle}>No salary source yet</Text>
               <Text style={styles.emptyText}>
-                Add your salary amount, receiving bank, and company holidays to automate
-                monthly entries.
+                Add your salary amount, receiving bank, and the monthly date your employer
+                normally pays.
               </Text>
             </View>
           )}
@@ -405,6 +412,16 @@ export default function SalarySettingsScreen() {
                 style={styles.input}
                 keyboardType="decimal-pad"
               />
+
+              <DatePicker
+                label="Usual monthly payday"
+                value={payDate}
+                onChange={setPayDate}
+              />
+              <Text style={styles.calendarHelp}>
+                The selected day repeats every month. In shorter months, the last calendar
+                day is used.
+              </Text>
 
               <Text style={styles.inputLabel}>Receiving bank account</Text>
               {bankAccounts.length ? (
@@ -438,48 +455,6 @@ export default function SalarySettingsScreen() {
                   Add a bank account in Accounts before creating a salary source.
                 </Text>
               )}
-
-              <Text style={styles.inputLabel}>Company holidays (YYYY-MM-DD)</Text>
-              <View style={styles.holidayEntry}>
-                <TextInput
-                  value={holidayInput}
-                  onChangeText={setHolidayInput}
-                  placeholder="2026-12-25"
-                  placeholderTextColor={Palette.muted}
-                  style={[styles.input, styles.holidayInput]}
-                  maxLength={10}
-                  keyboardType="numbers-and-punctuation"
-                  autoCapitalize="none"
-                />
-                <Pressable
-                  onPress={addHoliday}
-                  accessibilityRole="button"
-                  style={styles.holidayAddButton}
-                >
-                  <Plus color="#FFFFFF" size={18} />
-                </Pressable>
-              </View>
-              <Text style={styles.holidayHelp}>
-                Weekends are excluded automatically. Add company holidays so the
-                second-to-last working day is calculated correctly.
-              </Text>
-              {holidays.length ? (
-                <View style={styles.holidayList}>
-                  {holidays.map((holiday) => (
-                    <Pressable
-                      key={holiday}
-                      onPress={() =>
-                        setHolidays(holidays.filter((date) => date !== holiday))
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove holiday ${holiday}`}
-                      style={styles.holidayTag}
-                    >
-                      <Text style={styles.holidayText}>{holiday}  ×</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
 
               <Pressable
                 onPress={() => setEnabled(!enabled)}
@@ -791,44 +766,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 17,
   },
-  holidayEntry: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  holidayInput: {
-    flex: 1,
-  },
-  holidayAddButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: Palette.leafDeep,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  holidayHelp: {
+  calendarHelp: {
     color: Palette.muted,
     fontSize: 10,
     lineHeight: 15,
     marginTop: 6,
-  },
-  holidayList: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-    marginTop: 9,
-  },
-  holidayTag: {
-    borderRadius: 10,
-    backgroundColor: '#F3E4E7',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-  },
-  holidayText: {
-    color: Palette.cherryDeep,
-    fontSize: 10,
-    fontWeight: '600',
   },
   enabledRow: {
     flexDirection: 'row',

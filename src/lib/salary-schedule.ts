@@ -2,7 +2,8 @@ import {
   loadAccounts,
   loadSalaryPlans,
   loadTransactions,
-  saveTransactionAndAccounts,
+  saveSalaryScheduleChanges,
+  type StoredSalaryPlan,
   type StoredTransaction,
 } from '@/lib/account-storage';
 
@@ -52,7 +53,7 @@ export function getNextMonthKey(monthKey: string) {
   return getMonthKey(next);
 }
 
-export function getSalaryDueDateForMonth(monthKey: string, holidays: string[]) {
+export function getLegacySalaryDueDateForMonth(monthKey: string, holidays: string[]) {
   const [yearText, monthText] = monthKey.split('-');
   const year = Number(yearText);
   const month = Number(monthText);
@@ -89,6 +90,65 @@ export function getSalaryDueDateForMonth(monthKey: string, holidays: string[]) {
   return formatLocalDate(date);
 }
 
+export function getSalaryPlanSchedule(
+  plan: Pick<StoredSalaryPlan, 'dayOfMonth' | 'holidays' | 'startMonth'>,
+  referenceMonth: string
+) {
+  if (plan.dayOfMonth !== undefined) {
+    return { dayOfMonth: plan.dayOfMonth, startMonth: plan.startMonth };
+  }
+
+  const today = formatLocalDate(new Date());
+  let legacyMonth = referenceMonth;
+  const currentLegacyDueDate = getLegacySalaryDueDateForMonth(
+    referenceMonth,
+    plan.holidays ?? []
+  );
+  const now = new Date();
+  if (referenceMonth === getMonthKey(now) && currentLegacyDueDate < today) {
+    legacyMonth = getNextMonthKey(referenceMonth);
+  }
+  if (plan.startMonth > legacyMonth) {
+    legacyMonth = plan.startMonth;
+  }
+  const legacyDueDate = getLegacySalaryDueDateForMonth(
+    legacyMonth,
+    plan.holidays ?? []
+  );
+  const [year, month, day] = legacyDueDate.split('-').map(Number);
+  return {
+    dayOfMonth: day,
+    startMonth: getMonthKey(new Date(year, month - 1, day)),
+  };
+}
+
+export function getSalaryDayOfMonth(
+  plan: Pick<StoredSalaryPlan, 'dayOfMonth' | 'holidays' | 'startMonth'>,
+  referenceMonth: string
+) {
+  return getSalaryPlanSchedule(plan, referenceMonth).dayOfMonth;
+}
+
+export function getSalaryDueDateForMonth(monthKey: string, dayOfMonth: number) {
+  const [yearText, monthText] = monthKey.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+
+  if (
+    !/^\d{4}-\d{2}$/.test(monthKey) ||
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(dayOfMonth) ||
+    dayOfMonth < 1 ||
+    dayOfMonth > 31
+  ) {
+    throw new Error('Salary schedule contains an invalid date.');
+  }
+
+  const lastDay = new Date(year, month, 0).getDate();
+  return formatLocalDate(new Date(year, month - 1, Math.min(dayOfMonth, lastDay)));
+}
+
 async function applyDueSalaryPlans(now: Date) {
   const [accounts, transactions, plans] = await Promise.all([
     loadAccounts(),
@@ -97,12 +157,27 @@ async function applyDueSalaryPlans(now: Date) {
   ]);
   const today = formatLocalDate(now);
   const currentMonth = getMonthKey(now);
-  const latestScheduledMonth = getNextMonthKey(currentMonth);
   const updatedAccounts = accounts.map((account) => ({ ...account }));
   const updatedTransactions = [...transactions];
+  const updatedPlans = plans.map((plan) => {
+    const schedule = getSalaryPlanSchedule(plan, currentMonth);
+    return {
+      ...plan,
+      dayOfMonth: schedule.dayOfMonth,
+      startMonth: schedule.startMonth,
+    };
+  });
   let changed = false;
 
-  for (const plan of plans) {
+  if (
+    plans.some(
+      (plan, index) =>
+        plan.dayOfMonth !== updatedPlans[index].dayOfMonth ||
+        plan.startMonth !== updatedPlans[index].startMonth
+    )
+  ) changed = true;
+
+  for (const plan of updatedPlans) {
     if (!plan.enabled) continue;
 
     const accountIndex = updatedAccounts.findIndex(
@@ -115,13 +190,28 @@ async function applyDueSalaryPlans(now: Date) {
       throw new Error(`Salary amount for "${plan.name}" is invalid. Update it in Settings.`);
     }
 
+    const salaryDay = plan.dayOfMonth;
+    if (
+      salaryDay === undefined ||
+      !Number.isInteger(salaryDay) ||
+      salaryDay < 1 ||
+      salaryDay > 31
+    ) {
+      throw new Error(`Salary date for "${plan.name}" is invalid. Update it in Settings.`);
+    }
+
     let month = plan.startMonth;
-    while (month <= latestScheduledMonth) {
-      const dueDate = getSalaryDueDateForMonth(month, plan.holidays);
-      const transactionId = `salary-${plan.id}-${month}`;
+    while (month <= currentMonth) {
+      const dueDate = getSalaryDueDateForMonth(month, salaryDay);
+      const transactionId = `salary-${plan.id}-pay-${month}`;
+      const legacyTransactionId = `salary-${plan.id}-${getNextMonthKey(month)}`;
       if (
         dueDate <= today &&
-        !updatedTransactions.some((transaction) => transaction.id === transactionId)
+        !updatedTransactions.some(
+          (transaction) =>
+            transaction.id === transactionId ||
+            transaction.id === legacyTransactionId
+        )
       ) {
         const account = updatedAccounts[accountIndex];
         const accountName = `${account.name} · ${account.bankName || 'Bank'}${
@@ -152,7 +242,8 @@ async function applyDueSalaryPlans(now: Date) {
   }
 
   if (changed) {
-    await saveTransactionAndAccounts(
+    await saveSalaryScheduleChanges(
+      updatedPlans,
       updatedTransactions.sort(
         (first, second) =>
           new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime()

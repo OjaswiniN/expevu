@@ -23,17 +23,25 @@ import {
 } from 'react-native';
 import { Palette } from '@/constants/theme';
 import {
+  DatePicker,
+  formatDateKey,
+  toDateKey,
+} from '@/components/date-picker';
+import {
   loadLocalDataSnapshot,
   saveInvestmentLedger,
   type InvestmentCategory,
+  type RecurrenceFrequency,
   type StoredAccount,
   type StoredInvestment,
   type StoredInvestmentActivity,
+  type StoredRecurringContribution,
 } from '@/lib/account-storage';
 import {
   applyInvestmentBalanceChange,
   type InvestmentAction,
 } from '@/lib/investment-accounting';
+import { getNextOccurrenceDate, todayDateKey } from '@/lib/recurrence';
 import { withSalaryProcessingPaused } from '@/lib/salary-schedule';
 
 type ActivityAction = InvestmentAction;
@@ -73,14 +81,18 @@ function sortActivities(activities: StoredInvestmentActivity[]) {
 function describeActivity(activity: StoredInvestmentActivity) {
   switch (activity.type) {
     case 'Opening value':
-      return 'Starting value';
+      return 'Value when tracking started';
     case 'Contribution':
-      return `Added from ${activity.accountName || 'money account'}`;
+      return 'Investment contribution';
     case 'Withdrawal':
-      return `Withdrawn to ${activity.accountName || 'money account'}`;
+      return 'Investment withdrawal';
     case 'Value update':
       return 'Value updated';
   }
+}
+
+function formatFrequency(frequency: RecurrenceFrequency) {
+  return frequency === 'One time' ? 'One-time' : frequency;
 }
 
 export default function InvestmentsScreen() {
@@ -91,6 +103,7 @@ export default function InvestmentsScreen() {
   const [activities, setActivities] = useState<StoredInvestmentActivity[]>([]);
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [formMode, setFormMode] = useState<FormMode>(null);
   const [selectedInvestmentId, setSelectedInvestmentId] = useState('');
   const [activityAction, setActivityAction] =
@@ -99,6 +112,12 @@ export default function InvestmentsScreen() {
   const [category, setCategory] = useState<InvestmentCategory>('Mutual Funds');
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [recurringEnabled, setRecurringEnabled] = useState(false);
+  const [recurringAmount, setRecurringAmount] = useState('');
+  const [recurringFrequency, setRecurringFrequency] =
+    useState<RecurrenceFrequency>('Monthly');
+  const [recurringAccountId, setRecurringAccountId] = useState('');
+  const [recurringDate, setRecurringDate] = useState(toDateKey(new Date()));
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -143,6 +162,7 @@ export default function InvestmentsScreen() {
     : [];
   const isMoneyMovement =
     activityAction === 'Contribution' || activityAction === 'Withdrawal';
+  const bankAccounts = accounts.filter((item) => item.type === 'Bank');
 
   const resetForm = () => {
     setFormMode(null);
@@ -152,6 +172,11 @@ export default function InvestmentsScreen() {
     setCategory('Mutual Funds');
     setAmount('');
     setAccountId('');
+    setRecurringEnabled(false);
+    setRecurringAmount('');
+    setRecurringFrequency('Monthly');
+    setRecurringAccountId('');
+    setRecurringDate(toDateKey(new Date()));
     setNote('');
     setFormError('');
   };
@@ -160,6 +185,11 @@ export default function InvestmentsScreen() {
     setName('');
     setCategory('Mutual Funds');
     setAmount('0');
+    setRecurringEnabled(false);
+    setRecurringAmount('');
+    setRecurringFrequency('Monthly');
+    setRecurringAccountId(accounts.find((item) => item.type === 'Bank')?.id || '');
+    setRecurringDate(toDateKey(new Date()));
     setFormError('');
     setFormMode('create');
   };
@@ -171,7 +201,7 @@ export default function InvestmentsScreen() {
     setSelectedInvestmentId(investment.id);
     setActivityAction(action);
     setAmount('');
-    setAccountId(accounts[0]?.id || '');
+    setAccountId(accounts.find((item) => item.type === 'Bank')?.id || '');
     setNote('');
     setFormError('');
     setFormMode('activity');
@@ -188,14 +218,43 @@ export default function InvestmentsScreen() {
       setFormError('Enter a valid opening value (zero or more).');
       return;
     }
+    const parsedRecurringAmount = Number(recurringAmount);
+    const recurringAccount = accounts.find(
+      (item) => item.id === recurringAccountId && item.type === 'Bank'
+    );
+    if (
+      recurringEnabled &&
+      (!recurringAmount.trim() ||
+        !Number.isFinite(parsedRecurringAmount) ||
+        parsedRecurringAmount <= 0)
+    ) {
+      setFormError('Enter a recurring contribution greater than zero.');
+      return;
+    }
+    if (recurringEnabled && !recurringAccount) {
+      setFormError('Choose the bank account used for this contribution.');
+      return;
+    }
 
     const now = new Date().toISOString();
+    const contribution: StoredRecurringContribution | undefined =
+      recurringEnabled && recurringAccount
+        ? {
+            amount: parsedRecurringAmount,
+            accountId: recurringAccount.id,
+            frequency: recurringFrequency,
+            startDate: recurringDate,
+            nextDueDate: recurringDate,
+            enabled: true,
+          }
+        : undefined;
     const investment: StoredInvestment = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: trimmedName,
       category,
       currentValue: openingValue,
       createdAt: now,
+      ...(contribution ? { recurringContribution: contribution } : {}),
     };
     setSaving(true);
     setFormError('');
@@ -213,7 +272,7 @@ export default function InvestmentsScreen() {
                   type: 'Opening value',
                   amount: openingValue,
                   currentValueAfter: openingValue,
-                  note: 'Starting value',
+                  note: 'Value when tracking started',
                   createdAt: now,
                 },
               ])
@@ -240,6 +299,123 @@ export default function InvestmentsScreen() {
           ? error.message
           : 'Could not save this investment. Please try again.'
       );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const markContributionPaid = async (investment: StoredInvestment) => {
+    const schedule = investment.recurringContribution;
+    if (!schedule?.enabled) return;
+    const paidFrom = accounts.find(
+      (item) => item.id === schedule.accountId && item.type === 'Bank'
+    );
+    if (!paidFrom) {
+      setActionError(
+        'The bank account for this contribution is unavailable. Edit the investment setup.'
+      );
+      return;
+    }
+
+    setSaving(true);
+    setActionError('');
+    try {
+      const savedData = await withSalaryProcessingPaused(async () => {
+        const snapshot = await loadLocalDataSnapshot();
+        const balanceUpdate = applyInvestmentBalanceChange(
+          snapshot.accounts,
+          snapshot.investments,
+          investment.id,
+          'Contribution',
+          schedule.amount,
+          schedule.accountId
+        );
+        const activity: StoredInvestmentActivity = {
+          id: `scheduled-contribution-${investment.id}-${schedule.nextDueDate}`,
+          investmentId: investment.id,
+          type: 'Contribution',
+          amount: schedule.amount,
+          currentValueAfter: balanceUpdate.currentValueAfter,
+          accountId: paidFrom.id,
+          accountName: `${paidFrom.name} · ${paidFrom.bankName || 'Bank'}`,
+          note: `Scheduled ${schedule.frequency.toLowerCase()} contribution`,
+          createdAt: new Date().toISOString(),
+        };
+        const nextDueDate = getNextOccurrenceDate(
+          schedule.nextDueDate,
+          schedule.frequency,
+          schedule.startDate
+        );
+        const updatedInvestments = balanceUpdate.investments.map((item) =>
+          item.id === investment.id
+            ? {
+                ...item,
+                recurringContribution: {
+                  ...schedule,
+                  nextDueDate,
+                  enabled: schedule.frequency === 'One time' ? false : true,
+                },
+              }
+            : item
+        );
+        const updatedActivities = sortActivities([
+          ...snapshot.investmentActivities,
+          activity,
+        ]);
+        await saveInvestmentLedger(
+          balanceUpdate.accounts,
+          updatedInvestments,
+          updatedActivities
+        );
+        return {
+          accounts: balanceUpdate.accounts,
+          investments: updatedInvestments,
+          activities: updatedActivities,
+        };
+      });
+      setAccounts(savedData.accounts);
+      setInvestments(savedData.investments);
+      setActivities(savedData.activities);
+    } catch (error: unknown) {
+      console.error('Could not record scheduled contribution:', error);
+      setActionError(
+        error instanceof Error
+          ? error.message
+          : 'Could not record this contribution. Please try again.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleContributionReminder = async (investment: StoredInvestment) => {
+    setSaving(true);
+    setActionError('');
+    try {
+      const savedData = await withSalaryProcessingPaused(async () => {
+        const snapshot = await loadLocalDataSnapshot();
+        const updatedInvestments = snapshot.investments.map((item) =>
+          item.id === investment.id && item.recurringContribution
+            ? {
+                ...item,
+                recurringContribution: {
+                  ...item.recurringContribution,
+                  enabled: !item.recurringContribution.enabled,
+                },
+              }
+            : item
+        );
+        await saveInvestmentLedger(
+          snapshot.accounts,
+          updatedInvestments,
+          snapshot.investmentActivities
+        );
+        return updatedInvestments;
+      });
+      setInvestments(savedData);
+    } catch (error: unknown) {
+      console.error('Could not update contribution reminder:', error);
+      setActionError('Could not update this contribution reminder. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -287,7 +463,9 @@ export default function InvestmentsScreen() {
           ...(balanceUpdate.account
             ? {
                 accountId: balanceUpdate.account.id,
-                accountName: balanceUpdate.account.name,
+                  accountName: `${balanceUpdate.account.name} · ${
+                    balanceUpdate.account.bankName || 'Bank'
+                  }`,
               }
             : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
@@ -372,7 +550,7 @@ export default function InvestmentsScreen() {
                 <ChartColumn color={Palette.leafDeep} size={20} strokeWidth={2} />
               </View>
               <View>
-                <Text style={styles.totalLabel}>TOTAL INVESTMENT VALUE</Text>
+                <Text style={styles.totalLabel}>TOTAL INVESTED VALUE</Text>
                 <Text style={styles.totalAmount}>
                   {formatAmount(totalInvestmentValue)}
                 </Text>
@@ -383,6 +561,12 @@ export default function InvestmentsScreen() {
               available to spend.
             </Text>
           </View>
+          <Text style={styles.scheduleNotice}>
+            Contribution schedules are reminders only. After you mark one paid, the app
+            records it locally and updates the selected account balance; it never sends
+            money to a bank.
+          </Text>
+          {actionError ? <Text style={styles.errorText}>{actionError}</Text> : null}
 
           {!storageReady ? (
             <Text style={styles.loadingText}>Loading saved investments…</Text>
@@ -406,6 +590,9 @@ export default function InvestmentsScreen() {
             investments.map((investment, index) => {
               const investmentActivities = activities
                 .filter((activity) => activity.investmentId === investment.id);
+              const schedule = investment.recurringContribution;
+              const scheduleIsDue =
+                schedule?.enabled && schedule.nextDueDate <= todayDateKey();
 
               return (
                 <Animated.View
@@ -427,6 +614,49 @@ export default function InvestmentsScreen() {
                       {formatAmount(investment.currentValue)}
                     </Text>
                   </View>
+
+                  {schedule ? (
+                    <View style={styles.scheduleCard}>
+                      <View style={styles.scheduleCopy}>
+                        <Text style={styles.scheduleTitle}>
+                          {formatAmount(schedule.amount)} · {formatFrequency(schedule.frequency)}
+                        </Text>
+                        <Text style={styles.scheduleDetail}>
+                          {schedule.enabled
+                            ? `${scheduleIsDue ? 'Reminder due' : 'Next reminder'}: ${formatDateKey(schedule.nextDueDate)}`
+                            : schedule.frequency === 'One time'
+                              ? 'One-time contribution recorded'
+                              : 'Contribution reminder paused'}
+                        </Text>
+                        <Text style={styles.scheduleDetail}>
+                          From {accounts.find((item) => item.id === schedule.accountId)?.name ?? 'unavailable bank account'}
+                        </Text>
+                      </View>
+                      {schedule.enabled ? (
+                        <Pressable
+                          onPress={() => markContributionPaid(investment)}
+                          disabled={saving}
+                          accessibilityRole="button"
+                          style={[styles.markPaidButton, saving && styles.buttonMuted]}
+                        >
+                          <Text style={styles.markPaidText}>
+                            {saving ? 'Saving…' : 'Mark paid'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {schedule.frequency !== 'One time' || schedule.enabled ? (
+                        <Pressable
+                          onPress={() => toggleContributionReminder(investment)}
+                          disabled={saving}
+                          style={styles.reminderToggle}
+                        >
+                          <Text style={styles.reminderToggleText}>
+                            {schedule.enabled ? 'Pause' : 'Resume'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
 
                   <View style={styles.actionRow}>
                     <Pressable
@@ -462,7 +692,14 @@ export default function InvestmentsScreen() {
                             </Text>
                             <Text style={styles.activityDate}>
                               {formatDate(activity.createdAt)}
-                              {activity.note ? ` · ${activity.note}` : ''}
+                              {activity.accountName
+                                ? ` · ${activity.type === 'Withdrawal' ? 'To' : 'From'} ${activity.accountName} bank account`
+                                : ''}
+                              {activity.note &&
+                              activity.note !== 'Starting value' &&
+                              activity.note !== 'Value when tracking started'
+                                ? ` · ${activity.note}`
+                                : ''}
                             </Text>
                           </View>
                           <Text style={styles.activityAmount}>
@@ -551,7 +788,7 @@ export default function InvestmentsScreen() {
                       </Pressable>
                     ))}
                   </View>
-                  <Text style={styles.inputLabel}>Current value (₹)</Text>
+                  <Text style={styles.inputLabel}>Current total value today (₹)</Text>
                   <TextInput
                     value={amount}
                     onChangeText={(value) => setAmount(value.replace(/[^\d.]/g, ''))}
@@ -561,8 +798,113 @@ export default function InvestmentsScreen() {
                     keyboardType="decimal-pad"
                   />
                   <Text style={styles.helpText}>
-                    This starting value does not change any money-account balance.
+                    Enter what this investment is worth now. It does not create a new bank
+                    transfer or change an account balance.
                   </Text>
+                  <Pressable
+                    onPress={() => setRecurringEnabled(!recurringEnabled)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: recurringEnabled }}
+                    style={styles.scheduleToggle}
+                  >
+                    <View
+                      style={[
+                        styles.scheduleCheckbox,
+                        recurringEnabled && styles.scheduleCheckboxSelected,
+                      ]}
+                    >
+                      {recurringEnabled ? (
+                        <Text style={styles.scheduleCheck}>✓</Text>
+                      ) : null}
+                    </View>
+                    <Text style={styles.scheduleToggleText}>
+                      Set a recurring contribution reminder
+                    </Text>
+                  </Pressable>
+                  {recurringEnabled ? (
+                    <>
+                      <Text style={styles.inputLabel}>Contribution amount (₹)</Text>
+                      <TextInput
+                        value={recurringAmount}
+                        onChangeText={(value) =>
+                          setRecurringAmount(value.replace(/[^\d.]/g, ''))
+                        }
+                        placeholder="0"
+                        placeholderTextColor={Palette.muted}
+                        style={styles.input}
+                        keyboardType="decimal-pad"
+                      />
+                      <Text style={styles.inputLabel}>Frequency</Text>
+                      <View style={styles.choiceRow}>
+                        {(['Weekly', 'Monthly', 'Yearly', 'One time'] as RecurrenceFrequency[]).map(
+                          (frequency) => (
+                            <Pressable
+                              key={frequency}
+                              onPress={() => setRecurringFrequency(frequency)}
+                              accessibilityRole="button"
+                              accessibilityState={{
+                                selected: recurringFrequency === frequency,
+                              }}
+                              style={[
+                                styles.choice,
+                                recurringFrequency === frequency && styles.choiceSelected,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.choiceText,
+                                  recurringFrequency === frequency &&
+                                    styles.choiceTextSelected,
+                                ]}
+                              >
+                                {formatFrequency(frequency)}
+                              </Text>
+                            </Pressable>
+                          )
+                        )}
+                      </View>
+                      <Text style={styles.inputLabel}>Paid from bank account</Text>
+                      {bankAccounts.length ? (
+                        <View style={styles.accountChoices}>
+                          {bankAccounts.map((account) => (
+                            <Pressable
+                              key={account.id}
+                              onPress={() => setRecurringAccountId(account.id)}
+                              accessibilityRole="button"
+                              accessibilityState={{
+                                selected: recurringAccountId === account.id,
+                              }}
+                              style={[
+                                styles.accountChoice,
+                                recurringAccountId === account.id &&
+                                  styles.accountChoiceSelected,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.accountChoiceText,
+                                  recurringAccountId === account.id &&
+                                    styles.accountChoiceTextSelected,
+                                ]}
+                              >
+                                {account.name} · {account.bankName || 'Bank'}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      ) : (
+                        <Text style={styles.helpText}>
+                          Add a bank account in Accounts to set a contribution reminder.
+                        </Text>
+                      )}
+                      <DatePicker
+                        label="First reminder date"
+                        value={recurringDate}
+                        onChange={setRecurringDate}
+                        minimumDate={toDateKey(new Date())}
+                      />
+                    </>
+                  ) : null}
                 </>
               ) : (
                 <>
@@ -618,9 +960,9 @@ export default function InvestmentsScreen() {
                           ? 'Paid from'
                           : 'Deposit to'}
                       </Text>
-                      {accounts.length ? (
+                      {bankAccounts.length ? (
                         <View style={styles.accountChoices}>
-                          {accounts.map((account) => (
+                          {bankAccounts.map((account) => (
                             <Pressable
                               key={account.id}
                               onPress={() => setAccountId(account.id)}
@@ -645,7 +987,7 @@ export default function InvestmentsScreen() {
                         </View>
                       ) : (
                         <Text style={styles.helpText}>
-                          Add a bank, wallet, or cash account before recording this movement.
+                          Add a bank account before recording this movement.
                         </Text>
                       )}
                     </>
@@ -804,6 +1146,13 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     marginTop: 15,
   },
+  scheduleNotice: {
+    color: Palette.muted,
+    fontSize: 10,
+    lineHeight: 15,
+    marginHorizontal: 2,
+    marginBottom: 16,
+  },
   loadingText: {
     color: Palette.muted,
     fontSize: 12,
@@ -884,6 +1233,50 @@ const styles = StyleSheet.create({
   investmentValue: {
     color: Palette.ink,
     fontSize: 14,
+    fontWeight: '700',
+  },
+  scheduleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F6E7C8',
+    borderRadius: 13,
+    padding: 11,
+    marginTop: 13,
+  },
+  scheduleCopy: {
+    flex: 1,
+  },
+  scheduleTitle: {
+    color: Palette.ink,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  scheduleDetail: {
+    color: Palette.muted,
+    fontSize: 9,
+    lineHeight: 14,
+    marginTop: 3,
+  },
+  markPaidButton: {
+    minHeight: 34,
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: Palette.leafDeep,
+    paddingHorizontal: 10,
+  },
+  markPaidText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  reminderToggle: {
+    paddingHorizontal: 4,
+    paddingVertical: 8,
+  },
+  reminderToggleText: {
+    color: Palette.cherryDeep,
+    fontSize: 9,
     fontWeight: '700',
   },
   actionRow: {
@@ -1061,6 +1454,35 @@ const styles = StyleSheet.create({
     fontSize: 10,
     lineHeight: 15,
     marginTop: 6,
+  },
+  scheduleToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    marginTop: 15,
+  },
+  scheduleCheckbox: {
+    width: 19,
+    height: 19,
+    borderWidth: 1,
+    borderColor: Palette.line,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scheduleCheckboxSelected: {
+    backgroundColor: Palette.leafDeep,
+    borderColor: Palette.leafDeep,
+  },
+  scheduleCheck: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  scheduleToggleText: {
+    color: Palette.ink,
+    fontSize: 10,
+    fontWeight: '600',
   },
   primaryButton: {
     minHeight: 45,

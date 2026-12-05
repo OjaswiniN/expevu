@@ -32,18 +32,44 @@ export type StoredSalaryPlan = {
   name: string;
   amount: number;
   accountId: string;
-  holidays: string[];
+  dayOfMonth?: number;
+  holidays?: string[];
   startMonth: string;
   enabled: boolean;
 };
 
 export type InvestmentCategory = 'Mutual Funds' | 'PPF' | 'RD' | 'Others';
+export type RecurrenceFrequency = 'Weekly' | 'Monthly' | 'Yearly' | 'One time';
+export type PremiumFrequency = Exclude<RecurrenceFrequency, 'One time'>;
+
+export type StoredRecurringContribution = {
+  amount: number;
+  accountId: string;
+  frequency: RecurrenceFrequency;
+  startDate: string;
+  nextDueDate: string;
+  enabled: boolean;
+};
 
 export type StoredInvestment = {
   id: string;
   name: string;
   category: InvestmentCategory;
   currentValue: number;
+  createdAt: string;
+  recurringContribution?: StoredRecurringContribution;
+};
+
+export type StoredInsurancePolicy = {
+  id: string;
+  name: string;
+  amount: number;
+  frequency: PremiumFrequency;
+  accountId: string;
+  startDate: string;
+  nextDueDate: string;
+  paidBy?: string;
+  enabled: boolean;
   createdAt: string;
 };
 
@@ -65,6 +91,7 @@ export type LocalDataSnapshot = {
   salaryPlans: StoredSalaryPlan[];
   investments: StoredInvestment[];
   investmentActivities: StoredInvestmentActivity[];
+  insurancePolicies: StoredInsurancePolicy[];
 };
 
 const DATABASE_NAME = 'myexpense-local-db';
@@ -74,11 +101,13 @@ const TRANSACTIONS_KEY = 'transactions';
 const SALARY_PLANS_KEY = 'salary-plans';
 const INVESTMENTS_KEY = 'investments';
 const INVESTMENT_ACTIVITIES_KEY = 'investment-activities';
+const INSURANCE_POLICIES_KEY = 'insurance-policies';
 const NATIVE_STORAGE_KEY = '@myexpense/accounts';
 const NATIVE_TRANSACTIONS_STORAGE_KEY = '@myexpense/transactions';
 const NATIVE_SALARY_PLANS_STORAGE_KEY = '@myexpense/salary-plans';
 const NATIVE_INVESTMENTS_STORAGE_KEY = '@myexpense/investments';
 const NATIVE_INVESTMENT_ACTIVITIES_STORAGE_KEY = '@myexpense/investment-activities';
+const NATIVE_INSURANCE_POLICIES_STORAGE_KEY = '@myexpense/insurance-policies';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -214,12 +243,14 @@ async function readLocalDataFromIndexedDB(): Promise<LocalDataSnapshot> {
     const salaryPlansRequest = store.get(SALARY_PLANS_KEY);
     const investmentsRequest = store.get(INVESTMENTS_KEY);
     const investmentActivitiesRequest = store.get(INVESTMENT_ACTIVITIES_KEY);
-    let remaining = 5;
+    const insurancePoliciesRequest = store.get(INSURANCE_POLICIES_KEY);
+    let remaining = 6;
     let accounts: unknown;
     let transactions: unknown;
     let salaryPlans: unknown;
     let investments: unknown;
     let investmentActivities: unknown;
+    let insurancePolicies: unknown;
     let failed = false;
 
     const completeRequest = () => {
@@ -233,6 +264,9 @@ async function readLocalDataFromIndexedDB(): Promise<LocalDataSnapshot> {
           investments: Array.isArray(investments) ? investments : [],
           investmentActivities: Array.isArray(investmentActivities)
             ? investmentActivities
+            : [],
+          insurancePolicies: Array.isArray(insurancePolicies)
+            ? insurancePolicies
             : [],
         });
       }
@@ -274,6 +308,12 @@ async function readLocalDataFromIndexedDB(): Promise<LocalDataSnapshot> {
     };
     investmentActivitiesRequest.onerror = () =>
       failRequest(investmentActivitiesRequest.error, 'Could not read backup data.');
+    insurancePoliciesRequest.onsuccess = () => {
+      insurancePolicies = insurancePoliciesRequest.result;
+      completeRequest();
+    };
+    insurancePoliciesRequest.onerror = () =>
+      failRequest(insurancePoliciesRequest.error, 'Could not read backup data.');
     transaction.onerror = () =>
       failRequest(transaction.error, 'Could not read backup data.');
     transaction.onabort = () =>
@@ -310,6 +350,37 @@ async function writeTransactionAndAccounts(
   });
 }
 
+async function writeSalaryScheduleToIndexedDB(
+  plans: StoredSalaryPlan[],
+  transactions: StoredTransaction[],
+  accounts: StoredAccount[]
+): Promise<void> {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    store.put(plans, SALARY_PLANS_KEY);
+    store.put(transactions, TRANSACTIONS_KEY);
+    store.put(accounts, ACCOUNTS_KEY);
+
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Could not save salary entries.'));
+    };
+
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Saving salary entries was interrupted.'));
+    };
+  });
+}
+
 async function writeAllLocalDataToIndexedDB(
   snapshot: LocalDataSnapshot
 ): Promise<void> {
@@ -323,6 +394,7 @@ async function writeAllLocalDataToIndexedDB(
     store.put(snapshot.salaryPlans, SALARY_PLANS_KEY);
     store.put(snapshot.investments, INVESTMENTS_KEY);
     store.put(snapshot.investmentActivities, INVESTMENT_ACTIVITIES_KEY);
+    store.put(snapshot.insurancePolicies, INSURANCE_POLICIES_KEY);
 
     transaction.oncomplete = () => {
       database.close();
@@ -368,6 +440,63 @@ async function writeInvestmentLedgerToIndexedDB(
     transaction.onabort = () => {
       database.close();
       reject(transaction.error ?? new Error('Saving investment activity was interrupted.'));
+    };
+  });
+}
+
+async function writeInsuranceLedgerToIndexedDB(
+  accounts: StoredAccount[],
+  transactions: StoredTransaction[],
+  policies: StoredInsurancePolicy[]
+): Promise<void> {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    store.put(accounts, ACCOUNTS_KEY);
+    store.put(transactions, TRANSACTIONS_KEY);
+    store.put(policies, INSURANCE_POLICIES_KEY);
+
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Could not save insurance payment.'));
+    };
+
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Saving insurance payment was interrupted.'));
+    };
+  });
+}
+
+async function writeInsurancePoliciesToIndexedDB(
+  policies: StoredInsurancePolicy[]
+): Promise<void> {
+  const database = await openDatabase();
+
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, 'readwrite');
+    transaction.objectStore(STORE_NAME).put(policies, INSURANCE_POLICIES_KEY);
+
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Could not save insurance settings.'));
+    };
+
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error ?? new Error('Saving insurance settings was interrupted.'));
     };
   });
 }
@@ -464,6 +593,21 @@ export async function loadInvestmentActivities(): Promise<StoredInvestmentActivi
   return Array.isArray(parsed) ? (parsed as StoredInvestmentActivity[]) : [];
 }
 
+export async function loadInsurancePolicies(): Promise<StoredInsurancePolicy[]> {
+  if (Platform.OS === 'web') {
+    return readArrayFromIndexedDB<StoredInsurancePolicy>(
+      INSURANCE_POLICIES_KEY,
+      'Could not read insurance policies.'
+    );
+  }
+
+  const savedValue = await AsyncStorage.getItem(NATIVE_INSURANCE_POLICIES_STORAGE_KEY);
+  if (!savedValue) return [];
+
+  const parsed: unknown = JSON.parse(savedValue);
+  return Array.isArray(parsed) ? (parsed as StoredInsurancePolicy[]) : [];
+}
+
 export async function loadLocalDataSnapshot(): Promise<LocalDataSnapshot> {
   if (Platform.OS === 'web') {
     return readLocalDataFromIndexedDB();
@@ -475,6 +619,7 @@ export async function loadLocalDataSnapshot(): Promise<LocalDataSnapshot> {
     NATIVE_SALARY_PLANS_STORAGE_KEY,
     NATIVE_INVESTMENTS_STORAGE_KEY,
     NATIVE_INVESTMENT_ACTIVITIES_STORAGE_KEY,
+    NATIVE_INSURANCE_POLICIES_STORAGE_KEY,
   ]);
   const getArray = <T>(key: string): T[] => {
     const savedValue = values.find(([savedKey]) => savedKey === key)?.[1];
@@ -490,6 +635,9 @@ export async function loadLocalDataSnapshot(): Promise<LocalDataSnapshot> {
     investments: getArray<StoredInvestment>(NATIVE_INVESTMENTS_STORAGE_KEY),
     investmentActivities: getArray<StoredInvestmentActivity>(
       NATIVE_INVESTMENT_ACTIVITIES_STORAGE_KEY
+    ),
+    insurancePolicies: getArray<StoredInsurancePolicy>(
+      NATIVE_INSURANCE_POLICIES_STORAGE_KEY
     ),
   };
 }
@@ -529,6 +677,37 @@ export async function saveInvestmentLedger(
   ]);
 }
 
+export async function saveInsuranceLedger(
+  accounts: StoredAccount[],
+  transactions: StoredTransaction[],
+  policies: StoredInsurancePolicy[]
+): Promise<void> {
+  if (Platform.OS === 'web') {
+    await writeInsuranceLedgerToIndexedDB(accounts, transactions, policies);
+    return;
+  }
+
+  await AsyncStorage.multiSet([
+    [NATIVE_STORAGE_KEY, JSON.stringify(accounts)],
+    [NATIVE_TRANSACTIONS_STORAGE_KEY, JSON.stringify(transactions)],
+    [NATIVE_INSURANCE_POLICIES_STORAGE_KEY, JSON.stringify(policies)],
+  ]);
+}
+
+export async function saveInsurancePolicies(
+  policies: StoredInsurancePolicy[]
+): Promise<void> {
+  if (Platform.OS === 'web') {
+    await writeInsurancePoliciesToIndexedDB(policies);
+    return;
+  }
+
+  await AsyncStorage.setItem(
+    NATIVE_INSURANCE_POLICIES_STORAGE_KEY,
+    JSON.stringify(policies)
+  );
+}
+
 export async function replaceAllLocalData(
   snapshot: LocalDataSnapshot
 ): Promise<void> {
@@ -546,6 +725,7 @@ export async function replaceAllLocalData(
       NATIVE_INVESTMENT_ACTIVITIES_STORAGE_KEY,
       JSON.stringify(snapshot.investmentActivities),
     ],
+    [NATIVE_INSURANCE_POLICIES_STORAGE_KEY, JSON.stringify(snapshot.insurancePolicies)],
   ]);
 }
 
@@ -561,5 +741,22 @@ export async function saveTransactionAndAccounts(
   await AsyncStorage.multiSet([
     [NATIVE_STORAGE_KEY, JSON.stringify(accounts)],
     [NATIVE_TRANSACTIONS_STORAGE_KEY, JSON.stringify(transactions)],
+  ]);
+}
+
+export async function saveSalaryScheduleChanges(
+  plans: StoredSalaryPlan[],
+  transactions: StoredTransaction[],
+  accounts: StoredAccount[]
+): Promise<void> {
+  if (Platform.OS === 'web') {
+    await writeSalaryScheduleToIndexedDB(plans, transactions, accounts);
+    return;
+  }
+
+  await AsyncStorage.multiSet([
+    [NATIVE_SALARY_PLANS_STORAGE_KEY, JSON.stringify(plans)],
+    [NATIVE_TRANSACTIONS_STORAGE_KEY, JSON.stringify(transactions)],
+    [NATIVE_STORAGE_KEY, JSON.stringify(accounts)],
   ]);
 }
