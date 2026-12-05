@@ -7,13 +7,29 @@ import '@/global.css';
 
 import { Platform } from 'react-native';
 
+export const Palette = {
+  paper: '#FAF2E6',
+  paperCard: '#FFF9EF',
+  paperInset: '#F5E9D7',
+  ink: '#342C2B',
+  muted: '#80766D',
+  line: '#E8D8C4',
+  cherry: '#E83F78',
+  cherryDeep: '#B92D62',
+  cherryLight: '#F9DDE7',
+  leaf: '#4C704F',
+  leafDeep: '#39563F',
+  leafLight: '#E4EDE0',
+  butter: '#F4D887',
+} as const;
+
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: Palette.ink,
+    background: Palette.paper,
+    backgroundElement: Palette.paperCard,
+    backgroundSelected: Palette.cherryLight,
+    textSecondary: Palette.muted,
   },
   dark: {
     text: '#ffffff',
@@ -44,7 +60,7 @@ export const Fonts = Platform.select({
     mono: 'monospace',
   },
   web: {
-    sans: 'var(--font-display)',
+    sans: 'var(--font-body)',
     serif: 'var(--font-serif)',
     rounded: 'var(--font-rounded)',
     mono: 'var(--font-mono)',
