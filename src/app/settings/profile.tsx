@@ -2,8 +2,10 @@ import { useRouter } from 'expo-router';
 import {
   ArrowLeft,
   CalendarDays,
+  ChartColumn,
   ChevronRight,
   Download,
+  ShieldCheck,
 } from 'lucide-react-native';
 import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import {
@@ -64,7 +66,41 @@ export default function ProfileScreen() {
             <View style={styles.salaryCopy}>
               <Text style={styles.salaryTitle}>Salary settings</Text>
               <Text style={styles.salarySubtitle}>
-                Set salary sources, bank accounts, and company holidays
+                Set salary amount, bank account, and your monthly payday
+              </Text>
+            </View>
+            <ChevronRight color={Palette.muted} size={19} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/settings/investments')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.salaryCard, pressed && styles.pressed]}
+          >
+            <View style={styles.backupIcon}>
+              <ChartColumn color={Palette.leafDeep} size={19} strokeWidth={2} />
+            </View>
+            <View style={styles.salaryCopy}>
+              <Text style={styles.salaryTitle}>Investments</Text>
+              <Text style={styles.salarySubtitle}>
+                Track current value and scheduled contributions
+              </Text>
+            </View>
+            <ChevronRight color={Palette.muted} size={19} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/settings/insurance')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.salaryCard, pressed && styles.pressed]}
+          >
+            <View style={styles.salaryIcon}>
+              <ShieldCheck color={Palette.leafDeep} size={19} strokeWidth={2} />
+            </View>
+            <View style={styles.salaryCopy}>
+              <Text style={styles.salaryTitle}>Insurance</Text>
+              <Text style={styles.salarySubtitle}>
+                Track premiums, payment frequency, and next due dates
               </Text>
             </View>
             <ChevronRight color={Palette.muted} size={19} />

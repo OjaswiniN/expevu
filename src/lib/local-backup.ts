@@ -3,12 +3,14 @@ import type {
   StoredAccount,
   StoredInvestment,
   StoredInvestmentActivity,
+  StoredInsurancePolicy,
+  StoredRecurringContribution,
   StoredSalaryPlan,
   StoredTransaction,
 } from '@/lib/account-storage';
 
 const APP_ID = 'myexpenseapp';
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 3;
 export const MAX_BACKUP_SIZE_BYTES = 25 * 1024 * 1024;
 
 export type LocalBackup = LocalDataSnapshot & {
@@ -100,9 +102,32 @@ function isStoredSalaryPlan(value: unknown): value is StoredSalaryPlan {
     Number.isFinite(value.amount) &&
     value.amount > 0 &&
     typeof value.accountId === 'string' &&
-    Array.isArray(value.holidays) &&
-    value.holidays.every(isValidDateKey) &&
+    (value.dayOfMonth === undefined ||
+      (Number.isInteger(value.dayOfMonth) &&
+        Number(value.dayOfMonth) >= 1 &&
+        Number(value.dayOfMonth) <= 31)) &&
+    (value.holidays === undefined ||
+      (Array.isArray(value.holidays) && value.holidays.every(isValidDateKey))) &&
     isValidMonthKey(value.startMonth) &&
+    typeof value.enabled === 'boolean'
+  );
+}
+
+function isStoredRecurringContribution(
+  value: unknown
+): value is StoredRecurringContribution {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.amount === 'number' &&
+    Number.isFinite(value.amount) &&
+    value.amount > 0 &&
+    typeof value.accountId === 'string' &&
+    (value.frequency === 'Weekly' ||
+      value.frequency === 'Monthly' ||
+      value.frequency === 'Yearly' ||
+      value.frequency === 'One time') &&
+    isValidDateKey(value.startDate) &&
+    isValidDateKey(value.nextDueDate) &&
     typeof value.enabled === 'boolean'
   );
 }
@@ -119,6 +144,28 @@ function isStoredInvestment(value: unknown): value is StoredInvestment {
     typeof value.currentValue === 'number' &&
     Number.isFinite(value.currentValue) &&
     value.currentValue >= 0 &&
+    (value.recurringContribution === undefined ||
+      isStoredRecurringContribution(value.recurringContribution)) &&
+    isValidDate(value.createdAt)
+  );
+}
+
+function isStoredInsurancePolicy(value: unknown): value is StoredInsurancePolicy {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.amount === 'number' &&
+    Number.isFinite(value.amount) &&
+    value.amount > 0 &&
+    (value.frequency === 'Weekly' ||
+      value.frequency === 'Monthly' ||
+      value.frequency === 'Yearly') &&
+    typeof value.accountId === 'string' &&
+    isValidDateKey(value.startDate) &&
+    isValidDateKey(value.nextDueDate) &&
+    isOptionalString(value.paidBy) &&
+    typeof value.enabled === 'boolean' &&
     isValidDate(value.createdAt)
   );
 }
@@ -174,6 +221,7 @@ export function createLocalBackup(
     salaryPlans: snapshot.salaryPlans,
     investments: snapshot.investments,
     investmentActivities: snapshot.investmentActivities,
+    insurancePolicies: snapshot.insurancePolicies,
   };
 }
 
@@ -192,7 +240,7 @@ export function parseLocalBackup(contents: string): LocalBackup {
   if (
     !isRecord(value) ||
     value.appId !== APP_ID ||
-    (value.version !== 1 && value.version !== BACKUP_VERSION) ||
+    (value.version !== 1 && value.version !== 2 && value.version !== BACKUP_VERSION) ||
     !isValidDate(value.exportedAt) ||
     !Array.isArray(value.accounts) ||
     !Array.isArray(value.transactions) ||
@@ -207,6 +255,10 @@ export function parseLocalBackup(contents: string): LocalBackup {
     value.version === 1 && value.investmentActivities === undefined
       ? []
       : value.investmentActivities;
+  const insurancePoliciesValue =
+    value.version < 3 && value.insurancePolicies === undefined
+      ? []
+      : value.insurancePolicies;
 
   if (
     !value.accounts.every(isStoredAccount) ||
@@ -215,7 +267,9 @@ export function parseLocalBackup(contents: string): LocalBackup {
     !Array.isArray(investmentsValue) ||
     !investmentsValue.every(isStoredInvestment) ||
     !Array.isArray(investmentActivitiesValue) ||
-    !investmentActivitiesValue.every(isStoredInvestmentActivity)
+    !investmentActivitiesValue.every(isStoredInvestmentActivity) ||
+    !Array.isArray(insurancePoliciesValue) ||
+    !insurancePoliciesValue.every(isStoredInsurancePolicy)
   ) {
     throw new Error('The backup contains invalid or incomplete finance data.');
   }
@@ -226,6 +280,7 @@ export function parseLocalBackup(contents: string): LocalBackup {
     salaryPlans: value.salaryPlans,
     investments: investmentsValue,
     investmentActivities: investmentActivitiesValue,
+    insurancePolicies: insurancePoliciesValue,
   };
   if (
     !hasUniqueIds(snapshot.accounts) ||
@@ -233,6 +288,7 @@ export function parseLocalBackup(contents: string): LocalBackup {
     !hasUniqueIds(snapshot.salaryPlans) ||
     !hasUniqueIds(snapshot.investments) ||
     !hasUniqueIds(snapshot.investmentActivities) ||
+    !hasUniqueIds(snapshot.insurancePolicies) ||
     snapshot.investmentActivities.some(
       (activity) =>
         !snapshot.investments.some(

@@ -176,7 +176,7 @@ export default function BackupSettingsScreen() {
       await withSalaryProcessingPaused(() => replaceAllLocalData(backup));
       setPendingBackup(null);
       setStatus(
-        `Restored ${backup.accounts.length} accounts, ${backup.transactions.length} transactions, ${backup.salaryPlans.length} salary plans, ${backup.investments.length} investments, and ${backup.investmentActivities.length} investment activities.`
+        `Restored ${backup.accounts.length} accounts, ${backup.transactions.length} transactions, ${backup.salaryPlans.length} salary plans, ${backup.investments.length} investments, ${backup.insurancePolicies.length} insurance policies, and ${backup.investmentActivities.length} investment activities.`
       );
     });
   };
@@ -350,7 +350,8 @@ export default function BackupSettingsScreen() {
                 <Text style={styles.summaryText}>
                   {pendingBackup.accounts.length} accounts · {pendingBackup.transactions.length}{' '}
                   transactions · {pendingBackup.salaryPlans.length} salary plans ·{' '}
-                  {pendingBackup.investments.length} investments
+                  {pendingBackup.investments.length} investments ·{' '}
+                  {pendingBackup.insurancePolicies.length} insurance policies
                 </Text>
               </View>
             )}

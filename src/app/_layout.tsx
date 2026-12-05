@@ -59,6 +59,7 @@ export default function RootLayout() {
         <Stack.Screen name="settings/salary" />
         <Stack.Screen name="settings/backup" />
         <Stack.Screen name="settings/investments" />
+        <Stack.Screen name="settings/insurance" />
       </Stack>
     </ThemeProvider>
   );

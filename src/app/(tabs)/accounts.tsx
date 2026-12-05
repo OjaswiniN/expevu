@@ -313,19 +313,16 @@ export default function AccountsScreen() {
               {formatAmount(totalBalance)}
             </Text>
             <Text style={styles.balanceNote}>
-              Includes bank, wallet, cash, and investment values. Investments may not be
+              Includes saved account balances and investment values. Investments may not be
               immediately available to spend.
             </Text>
           </Animated.View>
 
-          {/* MONEY ACCOUNTS */}
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Money accounts</Text>
-          </View>
-
           {renderSection('Bank accounts', bankAccounts)}
-          {renderSection('Wallets', walletAccounts)}
           {renderSection('Cash accounts', cashAccounts)}
+          {walletAccounts.length
+            ? renderSection('Existing wallets', walletAccounts)
+            : null}
 
           <View style={styles.investmentSection}>
             <View style={styles.investmentSectionHeader}>
@@ -390,7 +387,7 @@ export default function AccountsScreen() {
             <Text style={styles.inputLabel}>Account type</Text>
 
             <View style={styles.typeOptions}>
-              {(['Bank', 'Wallet', 'Cash'] as AccountType[]).map((type) => (
+              {(['Cash', 'Bank'] as AccountType[]).map((type) => (
                 <Pressable
                   key={type}
                   onPress={() => setAccountType(type)}
